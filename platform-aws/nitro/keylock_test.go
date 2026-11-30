@@ -2,11 +2,15 @@ package nitro
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,7 +46,7 @@ const lockedPolicy = `{
      "Condition": ` + enclaveCond + `},
     {"Sid": "EnclaveReadsItsKeyPolicy", "Effect": "Allow",
      "Principal": {"AWS": "arn:aws:iam::111122223333:role/parent"},
-     "Action": ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:ListGrants"], "Resource": "*"},
+     "Action": ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:ListKeyPolicies", "kms:ListGrants"], "Resource": "*"},
     {"Sid": "AdminReads", "Effect": "Allow",
      "Principal": {"AWS": "arn:aws:iam::111122223333:role/admin"},
      "Action": ["kms:Describe*", "kms:Get*", "kms:List*", "kms:CancelKeyDeletion"], "Resource": "*"},
@@ -375,18 +379,19 @@ func TestKeyRuleGrants(t *testing.T) {
 		t.Fatal("KeyRule did not call ListGrants")
 	}
 
-	// A setup may name the key by alias ARN. GetKeyPolicy and ListGrants
-	// take no alias, so both get the ARN DescribeKey answered, and so does
-	// every later call: KeyRule returns that ARN.
-	f.grantKeyIDs, f.policyKeyIDs = nil, nil
+	// A setup may name the key by alias ARN. GetKeyPolicy, ListKeyPolicies
+	// and ListGrants take no alias, so all three get the ARN DescribeKey
+	// answered, and so does every later call: KeyRule returns that ARN.
+	f.grantKeyIDs, f.policyKeyIDs, f.listPolicyKeyIDs = nil, nil, nil
 	byAlias := keys
 	byAlias.KeyID = "arn:aws:kms:eu-west-1:111122223333:alias/signer"
 	r, arn, err := byAlias.KeyRule(ctx)
 	if err != nil || r.Lock != backend.KeyLockLocked || r.Hash != clean.Hash {
 		t.Fatalf("key by alias: %+v %v", r, err)
 	}
-	if len(f.policyKeyIDs) != 1 || f.policyKeyIDs[0] != f.arn || len(f.grantKeyIDs) != 1 || f.grantKeyIDs[0] != f.arn || arn != f.arn {
-		t.Fatalf("key by alias: GetKeyPolicy on %q, ListGrants on %q, ARN %q", f.policyKeyIDs, f.grantKeyIDs, arn)
+	if len(f.policyKeyIDs) != 1 || f.policyKeyIDs[0] != f.arn || len(f.grantKeyIDs) != 1 || f.grantKeyIDs[0] != f.arn ||
+		len(f.listPolicyKeyIDs) != 1 || f.listPolicyKeyIDs[0] != f.arn || arn != f.arn {
+		t.Fatalf("key by alias: GetKeyPolicy on %q, ListKeyPolicies on %q, ListGrants on %q, ARN %q", f.policyKeyIDs, f.listPolicyKeyIDs, f.grantKeyIDs, arn)
 	}
 
 	adminDecrypt := map[string]any{"GrantId": "g-admin", "GranteePrincipal": "arn:aws:iam::111122223333:role/admin",
@@ -429,6 +434,159 @@ func TestKeyRuleGrants(t *testing.T) {
 	f.policy = strings.Replace(lockedPolicy, `"kms:CancelKeyDeletion"`, `"kms:CancelKeyDeletion", "kms:PutKeyPolicy"`, 1)
 	if r, _, err = keys.KeyRule(ctx); err != nil || r.Lock != backend.KeyLockNotLocked || !strings.Contains(r.Why, "PutKeyPolicy") || f.grantCalls != 0 {
 		t.Fatalf("open policy: %+v %v, %d ListGrants calls", r, err, f.grantCalls)
+	}
+}
+
+// AWS-KMS-03: a key shared through AWS RAM has a second key policy,
+// AWS_RAM, that allows on its own what the default policy does not. KeyRule
+// lists the key policies (every page): any policy but "default" makes the
+// key not locked. A key whose policies it cannot list, AccessDenied
+// included, is unread.
+func TestKeyRulePolicies(t *testing.T) {
+	f := &keyPolicyKMS{arn: "arn:aws:kms:eu-west-1:111122223333:key/k1", origin: "AWS_KMS", policy: lockedPolicy}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	keys := Keys{Client: kms.New(kms.Options{Region: "eu-west-1", BaseEndpoint: aws.String(srv.URL), Credentials: staticCreds,
+		HTTPClient: srv.Client(), RetryMaxAttempts: 1}), KeyID: f.arn}
+	ctx := context.Background()
+	ramPolicy := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},` +
+		`"Action":["kms:Decrypt","kms:DescribeKey"],"Resource":"*"}]}`
+
+	clean, _, err := keys.KeyRule(ctx)
+	if err != nil || clean.Lock != backend.KeyLockLocked || clean.Hash == ([32]byte{}) || f.listPolicyCalls != 1 || f.ramPolicyCalls != 0 {
+		t.Fatalf("default policy only: %+v %v, %d ListKeyPolicies, %d AWS_RAM reads", clean, err, f.listPolicyCalls, f.ramPolicyCalls)
+	}
+	// The policy names stay out of key_release_hash: it is the hash of the
+	// key metadata and the default policy, as before the names were read.
+	canon, err := backend.CanonicalJSON([]byte(lockedPolicy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := backend.KeyReleaseHash(backend.KeyReleaseNitro, []byte(f.arn), []byte("AWS_KMS"), []byte("CUSTOMER"), []byte{0}, canon); clean.Hash != want {
+		t.Fatalf("default policy only: hash %x, want %x", clean.Hash, want)
+	}
+
+	f.ramPolicy = ramPolicy
+	r, _, err := keys.KeyRule(ctx)
+	if err != nil || r.Lock != backend.KeyLockNotLocked || !strings.Contains(r.Why, "AWS_RAM") || r.Images != nil || r.Hash != clean.Hash {
+		t.Fatalf("AWS_RAM policy: %+v %v", r, err)
+	}
+
+	// An empty list is no answer: every key has the default policy.
+	f.keyPolicyNames = []string{}
+	if r, _, err = keys.KeyRule(ctx); err != nil || r.Lock != backend.KeyLockUnread || r.Hash != ([32]byte{}) {
+		t.Fatalf("no policy names: %+v %v", r, err)
+	}
+
+	// Any other name counts too, should KMS add one.
+	f.ramPolicy, f.keyPolicyNames = "", []string{"default", "OTHER"}
+	if r, _, err = keys.KeyRule(ctx); err != nil || r.Lock != backend.KeyLockNotLocked || !strings.Contains(r.Why, "OTHER") {
+		t.Fatalf("other policy name: %+v %v", r, err)
+	}
+
+	// "default" is matched exactly, case included.
+	f.keyPolicyNames = []string{"Default"}
+	if r, _, err = keys.KeyRule(ctx); err != nil || r.Lock != backend.KeyLockNotLocked || !strings.Contains(r.Why, `"Default"`) {
+		t.Fatalf("policy name Default: %+v %v", r, err)
+	}
+
+	// AWS_RAM on the second page, one name per page.
+	f.keyPolicyNames, f.policyPageSize, f.listPolicyCalls = []string{"default", "AWS_RAM"}, 1, 0
+	if r, _, err = keys.KeyRule(ctx); err != nil || r.Lock != backend.KeyLockNotLocked || !strings.Contains(r.Why, "AWS_RAM") || f.listPolicyCalls != 2 {
+		t.Fatalf("paged policy names: %+v %v, %d ListKeyPolicies calls", r, err, f.listPolicyCalls)
+	}
+	f.dropPolicyMarker = true
+	if r, _, err = keys.KeyRule(ctx); err != nil || r.Lock != backend.KeyLockUnread || !strings.Contains(r.Why, "no new NextMarker") || r.Hash != ([32]byte{}) {
+		t.Fatalf("truncated without marker: %+v %v", r, err)
+	}
+	f.dropPolicyMarker = false
+
+	// The list is capped at maxKeyPolicyNames names and pages: a longer
+	// answer leaves the rule unread.
+	f.keyPolicyNames, f.policyPageSize = slices.Repeat([]string{"default"}, maxKeyPolicyNames), 0
+	if r, _, err = keys.KeyRule(ctx); err != nil || r.Lock != backend.KeyLockNotLocked {
+		t.Fatalf("%d policy names: %+v %v", maxKeyPolicyNames, r, err)
+	}
+	f.keyPolicyNames = slices.Repeat([]string{"default"}, maxKeyPolicyNames+1)
+	if r, _, err = keys.KeyRule(ctx); err != nil || r.Lock != backend.KeyLockUnread || !strings.Contains(r.Why, "names") || r.Hash != ([32]byte{}) {
+		t.Fatalf("%d policy names: %+v %v", maxKeyPolicyNames+1, r, err)
+	}
+	f.policyPageSize, f.listPolicyCalls = 1, 0
+	if r, _, err = keys.KeyRule(ctx); err != nil || r.Lock != backend.KeyLockUnread || !strings.Contains(r.Why, "pages") || r.Hash != ([32]byte{}) ||
+		f.listPolicyCalls != maxKeyPolicyNames {
+		t.Fatalf("%d policy pages: %+v %v, %d ListKeyPolicies calls", maxKeyPolicyNames+1, r, err, f.listPolicyCalls)
+	}
+	f.keyPolicyNames, f.policyPageSize = nil, 0
+
+	// Any failed list leaves the rule unread, as for ListGrants: a 500, and
+	// AccessDenied of a key policy without kms:ListKeyPolicies, which says
+	// that the key policy lacks the grant. No fallback read of AWS_RAM.
+	for _, deny := range []bool{false, true} {
+		f.failListPolicies, f.denyListPolicies, f.ramPolicyCalls = !deny, deny, 0
+		if r, _, err = keys.KeyRule(ctx); err != nil || r.Lock != backend.KeyLockUnread || !strings.Contains(r.Why, "ListKeyPolicies") || r.Hash != ([32]byte{}) || f.ramPolicyCalls != 0 ||
+			strings.Contains(r.Why, "does not grant the parent role kms:ListKeyPolicies") != deny {
+			t.Fatalf("ListKeyPolicies failed (deny %v): %+v %v, %d AWS_RAM reads", deny, r, err, f.ramPolicyCalls)
+		}
+	}
+	f.failListPolicies, f.denyListPolicies = false, false
+
+	// A policy that is not locked says why; the names are not read.
+	f.listPolicyCalls, f.ramPolicyCalls = 0, 0
+	f.policy = strings.Replace(lockedPolicy, `"kms:CancelKeyDeletion"`, `"kms:CancelKeyDeletion", "kms:PutKeyPolicy"`, 1)
+	if r, _, err = keys.KeyRule(ctx); err != nil || r.Lock != backend.KeyLockNotLocked || !strings.Contains(r.Why, "PutKeyPolicy") || f.listPolicyCalls+f.ramPolicyCalls != 0 {
+		t.Fatalf("open policy: %+v %v, %d ListKeyPolicies, %d AWS_RAM reads", r, err, f.listPolicyCalls, f.ramPolicyCalls)
+	}
+}
+
+func TestKeyPolicyNamesLock(t *testing.T) {
+	if got, why := keyPolicyNamesLock([]string{"default"}); got != backend.KeyLockLocked || why != "" {
+		t.Fatalf("default only: %s %q", got, why)
+	}
+	// Any other list is not locked, and the reason shows the names.
+	for _, names := range [][]string{nil, {"AWS_RAM"}, {"default", "AWS_RAM"}, {"AWS_RAM", "default"}, {"default", "default"},
+		{"Default"}, {"DEFAULT"}, {"default "}, {""}, {"default", "OTHER"}, {"default", "aws_ram"}} {
+		got, why := keyPolicyNamesLock(names)
+		if got != backend.KeyLockNotLocked || !strings.Contains(why, fmt.Sprintf("%q", names)) {
+			t.Errorf("%q: %s %q", names, got, why)
+		}
+		// Only the name AWS_RAM comes from an AWS RAM share.
+		if strings.Contains(why, "AWS RAM share") != slices.Contains(names, "AWS_RAM") {
+			t.Errorf("%q: reason %q", names, why)
+		}
+	}
+}
+
+// keyRuleReads are the KMS actions KeyRule calls. The key policy must grant
+// the parent role these and no other (EnclaveReadsItsKeyPolicy).
+var keyRuleReads = []string{"kms:DescribeKey", "kms:GetKeyPolicy", "kms:ListKeyPolicies", "kms:ListGrants"}
+
+// The key policy template and both Terraform modules grant the parent role
+// exactly the reads KeyRule makes. A locked key policy cannot gain a missing
+// read later, and without one the rule of the key is unread.
+func TestPolicyGrantsKeyRuleReads(t *testing.T) {
+	want := slices.Sorted(slices.Values(keyRuleReads))
+	action := regexp.MustCompile(`"?Action"?\s*[:=]\s*(\[[^\]]*\])`)
+	for _, name := range []string{"kms-key-policy.json.tmpl", "main.tf", filepath.Join("target", "main.tf")} {
+		b, err := os.ReadFile(filepath.Join("..", "deploy", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The statement's Action list is the first one after its Sid.
+		parts := strings.Split(string(b), "EnclaveReadsItsKeyPolicy")
+		if len(parts) != 2 {
+			t.Errorf("%s: %d EnclaveReadsItsKeyPolicy statements, want 1", name, len(parts)-1)
+			continue
+		}
+		m := action.FindStringSubmatch(parts[1])
+		var got []string
+		if m == nil || json.Unmarshal([]byte(m[1]), &got) != nil {
+			t.Errorf("%s: EnclaveReadsItsKeyPolicy has no Action list", name)
+			continue
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: EnclaveReadsItsKeyPolicy grants %q, KeyRule reads %q", name, got, want)
+		}
 	}
 }
 
