@@ -1311,9 +1311,44 @@ The runner refuses a client whose verified chain holds a revoked
 certificate. An entry of `revoked_client_certs` (open group) is one of
 two hashes:
 
-- the SHA-256 of a certificate's DER, which revokes that one certificate;
+- the SHA-256 of a certificate's DER, or of its TBSCertificate, which
+  revokes that one certificate;
 - the SHA-256 of a DER SubjectPublicKeyInfo, which revokes every
   certificate of that key.
+
+For a certificate, list the fingerprint of the issued file that
+`openssl x509 -fingerprint -sha256` prints, or the SHA-256 of its
+TBSCertificate:
+
+```
+openssl asn1parse -in cert.pem -strparse 4 -noout -out tbs.der && sha256sum tbs.der
+```
+
+Offset 4 holds for a certificate of 260 bytes to 64 KiB of DER (`openssl
+asn1parse -in cert.pem` shows the TBSCertificate as the first line with
+d=1; a smaller certificate has it at offset 3). With the wrong offset
+openssl fails and leaves an empty `tbs.der`, and the `&&` then prints no
+hash. The hash of an empty file starts with `e3b0c442`; a setup refuses it
+as an entry. Go's crypto/x509
+takes more than one DER of the same certificate with the issuer's
+signature valid, and the holder can write them without any key: bytes
+after the signature inside the outer SEQUENCE, the signature BIT STRING
+with unused bits, and an ECDSA signature (r, s) as (r, n-s). So the
+runner matches an entry against the hash of the TBSCertificate, of the
+DER the client sent and of the shortest DER of the same certificate:
+SEQUENCE { the TBSCertificate as signed, its signature
+AlgorithmIdentifier, the signature in a BIT STRING with no unused bits },
+and for ECDSA that DER with s and with n-s. An entry of either ECDSA form
+revokes the certificate in every DER. The rest of a certificate DER has
+one form that crypto/x509 takes (tee-signer/attls `EncodingHashes`). An
+issuer may write a DER that is not the shortest one (bytes after the
+signature, unused bits): the fingerprint of that file then does not match the
+shortest DER the holder can send, so list the TBSCertificate hash too. It
+matches every DER of the certificate. The runner refuses a certificate
+whose shortest DER it cannot compute, and one whose signature algorithm is
+not RSA (PKCS#1 v1.5 or PSS), Ed25519 or ECDSA on P-224, P-256, P-384 or
+P-521, also when the list is empty. So a client CA with an ML-DSA key
+does not work.
 
 An entry may name a leaf, an intermediate or a CA, and a revoked CA
 refuses every certificate below it. A certificate hash is per
