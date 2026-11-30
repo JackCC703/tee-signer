@@ -132,11 +132,26 @@ time limit or the first read is lost too. Each read has 20 s, so a
 commit takes at most 60 s plus 60 s for the read back. If the create lands only later,
 or every read back fails, the next commit's create at that version finds
 it and the process stops changing state (`ErrLost`); a restart restores
-it.
+it. A commit that lands only after a restart read the copy (a store that
+holds the write back) is restored at the start after; for a share record
+the mark log may no longer vouch for that set, and that start loads no
+key. Only the host or the store can delay a write that long, and it
+costs availability, not safety. The runner rules this out for share
+records: the mark log keeps vouching for the set such a commit would
+restore until `Settle` commits at its version (`marklog.md`, "Share
+set").
 
 The local store follows the copy: `Apply` writes the local files after the
 commit. If they fail, the process refuses further changes until a restart,
 which writes them from the copy.
+
+So a failed `Apply` does not always mean the change is absent. Its error
+says which case it is: `ErrCommitted` (the copy holds the change, the
+local store does not), `ErrUnknown` (the commit was sent and no answer
+says whether it is there; it may also land later), or neither (the copy
+does not hold it). Both marks match `platform.ErrMaybeStored`. A caller
+that vouches for what a restart finds, as the share set does
+(`marklog.md`, "Share set"), counts such a write as possibly made.
 
 ### Segments and compaction
 

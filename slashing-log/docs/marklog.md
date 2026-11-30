@@ -442,6 +442,20 @@ stored), and, while a write is under way, the root of the set after it.
   pending root, the runner loads the records as they are. A cut between
   the two writes leaves one of the two sets, and the set before holds the
   key's earlier record or none: never more history than the set after.
+  With a state copy, a start that finds the current root while the
+  record also has a pending one keeps both: the cut process may have a
+  commit of the set after in flight, which can land late and be
+  restored at the start after. The same holds when the start left out
+  the records of a cut batch (below): the pending root is then a single
+  import cut after that batch, or the batch's full set, and the start
+  cannot tell which. Right after the start loads the keys, the runner
+  commits to the copy at the version of that commit (bounded by a time
+  limit), so the late commit finds the name taken; the next record then
+  carries the current root only. Until that commit succeeds, the cut
+  import stays unknown: the pending root stays vouched, across restarts
+  too, and the import may still show up at a later start. If the commit
+  fails, the next share write tries it again first and is refused if it
+  fails again.
 - Any other set means a replayed, hidden, changed or added record, such
   as the blob of an import whose store write failed, which the host kept
   and stored later. The runner cannot tell which record, so it loads no
@@ -494,7 +508,26 @@ stored), and, while a write is under way, the root of the set after it.
   vouched for. If that record fails too, the runner takes no share write
   until a restart. With a state copy (`-state-store`) the copy reads its
   commit back itself (`durable-state.md`, "All or nothing"), and a write
-  whose commit it finds there succeeds.
+  whose commit it finds there succeeds. A single import's write that the
+  copy may hold although it failed is the exception: the commit landed
+  and the local write failed, or the commit's outcome is unknown (its
+  reply and every read back failed, or the store may apply it after the
+  client gave up). The next start restores whatever the copy holds, and
+  a read of the local store cannot tell. So the runner writes no record
+  that drops the set after: the log keeps vouching for the set before
+  and the set after, the import fails, the key does not load in that
+  life, and the runner takes no share write until a restart. The next
+  start loads the set the copy restored, with or without the record.
+  So an import the runner refused can load at the next start with no
+  new import order, and it does when the commit landed and only the
+  local write failed. The refusal has the same status (`PLATFORM`) in
+  both cases for now. The order was approved and sealed for this
+  runner, and the runner checked it at the import. The restart floor of
+  the start that loads the key applies to it as to every other key.
+  A single import over a stored record that did not load is not covered:
+  the set before leaves that record out, so if the write fails, the store
+  holds a set no root vouches for, the next start loads no key, and a
+  batch import of every listed share is the way back.
 - A batch import (IMPORT_SHARES_SEALED) writes one log record whose
   current root is the set before and whose pending root is the set after
   all its records, then the records, 16 at once. A batch adds keys only,
@@ -502,7 +535,9 @@ stored), and, while a write is under way, the root of the set after it.
   batch's tag (`batch`, random). If a write fails and the read back does
   not find it, the batch fails as a whole and the runner writes a log
   record at once that vouches for the set before only. If that record
-  fails too, the runner takes no share write until a restart.
+  fails too, the runner takes no share write until a restart. The batch
+  is then the cut batch (next bullet), also with a state copy that holds
+  some of its records: a start leaves them out by their tag.
 - A batch that did not complete (a write failed, or the runner stopped
   halfway) may leave some of its records in the store. A start whose
   stored records are not vouched for first leaves out the records of one
