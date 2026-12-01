@@ -16,17 +16,20 @@ BLST_TAG="v0.3.17"
 BLST_COMMIT="54e6e55674722fc2797ebb4bbb71b26d881eb4b8"
 BLST_DIR="$THIRD_PARTY/blst"
 
-# ethereum/consensus-spec-tests.
-# ssz_static comes from v1.6.0-beta.0, the newest release on the releases
-# page (sha256 = the digest GitHub publishes for the asset).
-# v1.6.0-beta.0 general.tar.gz no longer ships phase0/bls/sign, so the BLS
-# sign vectors come from v1.5.0, the newest release that has them. GitHub
-# publishes no digest for v1.5.0 assets; that sha256 was recorded on first
-# download.
-CST_RELEASES="https://github.com/ethereum/consensus-spec-tests/releases/download"
-CST_SSZ_VERSION="v1.6.0-beta.0"
+# Consensus spec test vectors.
+# ssz_static comes from the ethereum/consensus-specs releases, where the
+# vectors are published since ethereum/consensus-spec-tests stopped after
+# v1.6.0-beta.0. v1.7.0-beta.5 has the Gloas (progressive) containers
+# (sha256 = the digest GitHub publishes for the asset).
+# The newer general.tar.gz no longer ships phase0/bls/sign, so the BLS
+# sign vectors come from consensus-spec-tests v1.5.0, the newest release that
+# has them. GitHub publishes no digest for v1.5.0 assets; that sha256 was
+# recorded on first download.
+CST_SSZ_RELEASES="https://github.com/ethereum/consensus-specs/releases/download"
+CST_SSZ_VERSION="v1.7.0-beta.5"
 CST_SSZ_ASSET="minimal.tar.gz"
-CST_SSZ_SHA256="c28c30c32bddd0a24bb04fa80ceb4f92b859c899dd26927495b5d8b0b1fa5c1c"
+CST_SSZ_SHA256="d27cebe9faf09dc688abd6fd046434b45a13687e3b2c7bae18fe750ac58f3bc5"
+CST_BLS_RELEASES="https://github.com/ethereum/consensus-spec-tests/releases/download"
 CST_BLS_VERSION="v1.5.0"
 CST_BLS_ASSET="general.tar.gz"
 CST_BLS_SHA256="708f8325edc15e567496bdbcc375128b696760e5147dd8bf619de726e4628985"
@@ -40,7 +43,7 @@ SPIT_COMMIT="bb7900688eecd287d8723154faac6addb5e63336"
 SPIT_DIR="$VECTORS_DIR/slashing-protection-interchange-tests"
 
 # Containers the core implements that also have ssz_static vectors.
-SSZ_CONTAINERS="Checkpoint AttestationData BeaconBlockHeader VoluntaryExit ForkData SigningData PayloadAttestationData"
+SSZ_CONTAINERS="Checkpoint AttestationData BeaconBlockHeader VoluntaryExit ForkData SigningData PayloadAttestationData ProposerPreferences"
 
 HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in

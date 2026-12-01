@@ -48,7 +48,7 @@ That runs, in order:
 | Script | What it does |
 | --- | --- |
 | `scripts/deps.sh` | apt packages. On x86_64 also `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross` and `qemu-user` (no binfmt registration). |
-| `scripts/fetch.sh` | Clones blst into `signer-core/third_party/blst` and the EIP-3076 tests into `signer-core/vectors/`, downloads two consensus-spec-tests tarballs, checks their sha256 and extracts only the vectors used. `--no-vectors` fetches blst only. |
+| `scripts/fetch.sh` | Clones blst into `signer-core/third_party/blst` and the EIP-3076 tests into `signer-core/vectors/`, downloads two spec test tarballs (ssz_static from a consensus-specs release, bls/sign from consensus-spec-tests), checks their sha256 and extracts only the vectors used. `--no-vectors` fetches blst only. |
 | `scripts/test.sh` | `make`, then the four test suites, the symbol check and 5 s per fuzz target (`scripts/fuzz.sh ci`, `FUZZ=0` skips it). Exits non-zero on any failure. |
 | `scripts/cross-aarch64.sh` | On x86_64: cross-builds blst, the core and the tests for aarch64 (static) and runs all suites under `qemu-aarch64`. On aarch64 it does nothing, since `test.sh` already runs natively there. |
 | `scripts/xcheck-go.sh` | Regenerates `tests/data/registration_go.txt` with attestantio go-builder-client and diffs it with the committed copy. Skipped if Go is missing. |
@@ -519,20 +519,22 @@ root: 1 miss, 63 hits.
 | Input | Version | Integrity |
 | --- | --- | --- |
 | supranational/blst | v0.3.17 | commit 54e6e55674722fc2797ebb4bbb71b26d881eb4b8 |
-| consensus-spec-tests `minimal.tar.gz` (ssz_static) | v1.6.0-beta.0 | sha256 c28c30c3... (GitHub asset digest) |
+| consensus-specs `minimal.tar.gz` (ssz_static) | v1.7.0-beta.5 | sha256 d27cebe9... (GitHub asset digest) |
 | consensus-spec-tests `general.tar.gz` (bls/sign) | v1.5.0 | sha256 708f8325... (recorded on first download) |
 | eth-clients/slashing-protection-interchange-tests | v5.3.0 | commit bb7900688eecd287d8723154faac6addb5e63336 |
 | attestantio/go-builder-client (xcheck only) | v0.8.0 | `tools/xcheck-go/go.sum` |
 
-v1.6.0-beta.0 `general.tar.gz` does not ship `phase0/bls/sign`, so the BLS
-vectors come from v1.5.0. Full hashes and
+The spec test vectors are published with the ethereum/consensus-specs releases
+since ethereum/consensus-spec-tests stopped after v1.6.0-beta.0. The newer
+`general.tar.gz` does not ship `phase0/bls/sign`, so the BLS vectors come from
+consensus-spec-tests v1.5.0. Full hashes and
 URLs are in `scripts/common.sh`.
 
 ## Test suites
 
 | Suite | Source | What runs |
 | --- | --- | --- |
-| `test_ssz_static` | consensus-spec-tests ssz_static, minimal preset, all 9 forks in the release | Checkpoint, AttestationData, BeaconBlockHeader, VoluntaryExit, ForkData, SigningData, and Gloas PayloadAttestationData: snappy decode, SSZ decode, re-encode byte-equal, hash_tree_root equal to `roots.yaml`. |
+| `test_ssz_static` | consensus-specs ssz_static, minimal preset, all 9 forks in the release | Checkpoint, AttestationData, BeaconBlockHeader, VoluntaryExit, ForkData, SigningData, and Gloas PayloadAttestationData and ProposerPreferences: snappy decode, SSZ decode, re-encode byte-equal, hash_tree_root equal to `roots.yaml`. |
 | `test_unit` Gloas part | `tests/data/gloas_go.txt` from `tools/xcheck-gloas` (go-eth2-client v0.30.3, `scripts/xcheck-gloas.sh` regenerates and compares) | PayloadAttestationData, ProposerPreferences and full ExecutionPayloadEnvelope roots; progressive merkleization by hand; fork gate, equivocation, exact repeats, envelope block binding, preference policy, restart from the block bound with both mark scopes. |
 | `test_bls_sign` | consensus-spec-tests general/phase0/bls/sign | Signature bytes equal, verify passes, cached hash path gives the same bytes; zero key refused. |
 | `test_eip3076` | slashing-protection-interchange-tests | All 38 tests, using `should_succeed` (the minimal-strategy field), in four modes against `sc_slashing_*`: no window, window, restart before every op, window plus restart. The same four modes again through `sc_sign_block` and `sc_sign_attestation` with the vectors' signing roots carried in the message, so the exact-repeat shortcut runs: every signed op is sent once more and must sign again with the same signature and no write; in the restart modes it is then sent after a restart and the marks must refuse it, as the roots live in RAM only; the resign tests' imported roots stay refused. |

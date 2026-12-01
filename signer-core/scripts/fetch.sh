@@ -16,17 +16,17 @@ check_blst
 
 git_checkout_pinned "$SPIT_REPO" "$SPIT_DIR" "$SPIT_TAG" "$SPIT_COMMIT"
 
-# extract_subset <version> <asset> <sha256> <stamp-name> <pattern>...
+# extract_subset <releases-url> <version> <asset> <sha256> <stamp-name> <pattern>...
 # Downloads one release asset and extracts only the given paths. A stamp
 # file per subset keeps re-runs cheap.
 extract_subset() {
-  local ver="$1" asset="$2" sha="$3" name="$4"
-  shift 4
+  local base="$1" ver="$2" asset="$3" sha="$4" name="$5"
+  shift 5
   local out="$VECTORS_DIR/consensus-spec-tests/$ver"
   local tarball="$VECTORS_DIR/downloads/$ver/$asset"
   local stamp="$out/.extracted-$name"
   [ -f "$stamp" ] && { log "$ver $name already extracted"; return 0; }
-  download_verified "$CST_RELEASES/$ver/$asset" "$tarball" "$sha"
+  download_verified "$base/$ver/$asset" "$tarball" "$sha"
   mkdir -p "$out"
   log "extracting $name from $ver/$asset"
   # The v1.5.0 tarballs were packed on macOS: skip AppleDouble files and
@@ -38,7 +38,7 @@ extract_subset() {
 
 ssz_patterns=()
 for c in $SSZ_CONTAINERS; do ssz_patterns+=("tests/minimal/*/ssz_static/$c/*"); done
-extract_subset "$CST_SSZ_VERSION" "$CST_SSZ_ASSET" "$CST_SSZ_SHA256" ssz_static-gloas "${ssz_patterns[@]}"
-extract_subset "$CST_BLS_VERSION" "$CST_BLS_ASSET" "$CST_BLS_SHA256" bls_sign 'tests/general/phase0/bls/sign/*'
+extract_subset "$CST_SSZ_RELEASES" "$CST_SSZ_VERSION" "$CST_SSZ_ASSET" "$CST_SSZ_SHA256" ssz_static-gloas "${ssz_patterns[@]}"
+extract_subset "$CST_BLS_RELEASES" "$CST_BLS_VERSION" "$CST_BLS_ASSET" "$CST_BLS_SHA256" bls_sign 'tests/general/phase0/bls/sign/*'
 
 log "vectors ready in $VECTORS_DIR"

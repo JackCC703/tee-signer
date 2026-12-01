@@ -1,8 +1,9 @@
 // Command xcheck-gloas writes Gloas test vectors computed by
 // attestantio/go-eth2-client v0.30.3 (its gloas package and dynamic-ssz).
 // The C unit test compares the core's hash_tree_root of each container
-// against them: consensus-spec-tests has no release with the current Gloas
-// containers yet (v1.6.0-beta.0 predates the progressive containers).
+// against them. test_ssz_static also checks PayloadAttestationData and
+// ProposerPreferences against the consensus-specs release vectors; the
+// envelope has no ssz_static run, as the core takes the fixed layout below.
 //
 // Output, one case per line, hex without 0x:
 //

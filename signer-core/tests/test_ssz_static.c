@@ -30,6 +30,7 @@ DEFINE_RUN(voluntary_exit, sc_voluntary_exit, SC_SSZ_VOLUNTARY_EXIT_LEN)
 DEFINE_RUN(fork_data, sc_fork_data, SC_SSZ_FORK_DATA_LEN)
 DEFINE_RUN(signing_data, sc_signing_data, SC_SSZ_SIGNING_DATA_LEN)
 DEFINE_RUN(payload_attestation_data, sc_payload_attestation_data, SC_SSZ_PAYLOAD_ATTESTATION_DATA_LEN)
+DEFINE_RUN(proposer_preferences, sc_proposer_preferences, SC_SSZ_PROPOSER_PREFERENCES_LEN)
 
 static const struct {
     const char *name;
@@ -42,6 +43,7 @@ static const struct {
     {"ForkData", run_fork_data},
     {"SigningData", run_signing_data},
     {"PayloadAttestationData", run_payload_attestation_data}, /* gloas only */
+    {"ProposerPreferences", run_proposer_preferences},        /* gloas only */
 };
 #define N_CONTAINERS (sizeof CONTAINERS / sizeof CONTAINERS[0])
 
